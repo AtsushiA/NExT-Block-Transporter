@@ -12,7 +12,9 @@
 		"dealerdirect/phpcodesniffer-composer-installer": "^1.0",
 		"phpunit/phpunit": "^9.6",
 		"wp-phpunit/wp-phpunit": "^7.0",
-		"yoast/phpunit-polyfills": "^4.0"
+		"yoast/phpunit-polyfills": "^4.0",
+		"phpstan/phpstan": "^2.1",
+		"szepeviktor/phpstan-wordpress": "^2.0"
 	},
 	"config": {
 		"allow-plugins": {
@@ -25,6 +27,7 @@
 	"scripts": {
 		"phpcs": "phpcs",
 		"phpcbf": "phpcbf",
-		"phpunit": "phpunit"
+		"phpunit": "phpunit",
+		"phpstan": "phpstan analyse --memory-limit=1G"
 	}
 }

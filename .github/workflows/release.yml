@@ -60,6 +60,8 @@ jobs:
             --exclude='composer.lock' \
             --exclude='phpcs.xml.dist' \
             --exclude='phpunit.xml.dist' \
+            --exclude='phpstan.neon.dist' \
+            --exclude='phpstan-baseline.neon' \
             --exclude='package.json' \
             --exclude='package-lock.json' \
             --exclude='.gitignore' \

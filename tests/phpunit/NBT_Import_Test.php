@@ -525,6 +525,44 @@ class NBT_Import_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * メディアライブラリへの登録(wp_insert_attachment)に失敗した場合、エラーとして検知し、
+	 * uploadsへコピー済みのファイルを残さないことを確認する
+	 *
+	 * @return void
+	 */
+	public function test_import_reports_error_and_cleans_up_when_insert_attachment_fails() {
+		$filename = 'nbt-insert-fail-' . strtolower( wp_generate_password( 8, false ) ) . '.jpg';
+		$url      = 'https://staging.example.com/wp-content/uploads/' . $filename;
+		$markup   = '<!-- wp:image {"sizeSlug":"full"} --><figure class="wp-block-image size-full"><img src="' . esc_url( $url ) . '"/></figure><!-- /wp:image -->';
+		$media    = array(
+			array(
+				'index'             => 0,
+				'original_url'      => $url,
+				'original_filename' => $filename,
+				'archive_path'      => 'media/media-0.jpg',
+				'attachment_id'     => null,
+				'size_slug'         => 'full',
+				'resolved'          => true,
+			),
+		);
+
+		// 添付ファイルの投稿作成を失敗させる(wp_insert_post は空コンテンツ扱いで WP_Error を返す)。
+		add_filter( 'wp_insert_post_empty_content', '__return_true' );
+		$count_before = $this->count_attachments();
+		$import       = $this->run_import( $this->build_custom_package( $markup, $media, array( 'media/media-0.jpg' => DIR_TESTDATA . '/images/canola.jpg' ) ) );
+		remove_filter( 'wp_insert_post_empty_content', '__return_true' );
+
+		$item = $import['items'][0];
+		$this->assertArrayHasKey( 'error', $item, '登録に失敗した場合 => 処理結果にエラーが含まれること' );
+		$this->assertArrayNotHasKey( 'new_attachment_id', $item, '登録に失敗した場合 => ID 0 等の不正なIDが返らないこと' );
+		$this->assertSame( $count_before, $this->count_attachments(), '登録に失敗した場合 => 添付ファイルが増えないこと' );
+		$this->assertStringContainsString( $url, $import['finish']['block_markup'], '登録に失敗した場合 => マークアップのURLは元のまま維持されること' );
+
+		$upload_dir = wp_upload_dir();
+		$this->assertFileDoesNotExist( trailingslashit( $upload_dir['path'] ) . $filename, '登録に失敗した場合 => uploadsへコピーしたファイルが残らないこと' );
+	}
+
+	/**
 	 * 任意のエントリ(エントリ名 => 内容)でテスト用ZIPを作る
 	 *
 	 * @param array $entries エントリ名 => 文字列内容。

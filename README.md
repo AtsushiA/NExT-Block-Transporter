@@ -57,10 +57,13 @@ Gutenberg編集画面でブロックをコピー&ペーストすると、画像�
 
 コーディング規約はWordPress Coding Standardsに準拠しています。
 設定は [phpcs.xml.dist](phpcs.xml.dist) を参照してください。
+静的解析には PHPStan(レベル8、WordPressのスタブは [szepeviktor/phpstan-wordpress](https://github.com/szepeviktor/phpstan-wordpress))を使います。
+設定は [phpstan.neon.dist](phpstan.neon.dist) を参照してください。
 
 ```sh
 composer install
 composer run phpcs
+composer run phpstan
 ```
 
 ### PHPUnitテストの実行
@@ -97,6 +100,12 @@ CIでは `WP_TESTS_ABSPATH` で別途ダウンロードしたWordPress本体を�
 [GPLv2 or later](https://www.gnu.org/licenses/gpl-2.0.html)
 
 ## Changelog
+
+### Unreleased
+
+- [ 不具合修正 ] インポート時にメディアライブラリへの登録(`wp_insert_attachment`)に失敗してもエラーにならず、不正なID 0 のまま処理が続き、コピーしたファイルが残る不具合を修正
+- [ 不具合修正 ] エクスポート時に manifest.json のJSON化に失敗すると、中身が空の壊れたパッケージを成功として返す不具合を修正
+- [ その他 ] PHPStan(レベル8)による静的解析を導入し、CIに追加
 
 ### 0.4.1
 

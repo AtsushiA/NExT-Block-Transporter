@@ -53,10 +53,13 @@ For details on the package format, REST API, and internal processing, see [SPEC.
 
 The coding conventions follow the WordPress Coding Standards.
 See [phpcs.xml.dist](phpcs.xml.dist) for the configuration.
+Static analysis uses PHPStan (level 8, with WordPress stubs from [szepeviktor/phpstan-wordpress](https://github.com/szepeviktor/phpstan-wordpress)).
+See [phpstan.neon.dist](phpstan.neon.dist) for the configuration.
 
 ```sh
 composer install
 composer run phpcs
+composer run phpstan
 ```
 
 ### Running the PHPUnit tests
@@ -93,6 +96,12 @@ CI instead points `WP_TESTS_ABSPATH` at a separately downloaded WordPress core (
 [GPLv2 or later](https://www.gnu.org/licenses/gpl-2.0.html)
 
 ## Changelog
+
+### Unreleased
+
+- [ Bug fix ] Fix import not reporting an error when registering media in the library (`wp_insert_attachment`) fails, which continued with an invalid ID of 0 and left the copied file behind
+- [ Bug fix ] Fix export returning a broken package with an empty manifest as a success when JSON encoding of manifest.json fails
+- [ Other ] Introduce static analysis with PHPStan (level 8) and add it to CI
 
 ### 0.4.1
 
