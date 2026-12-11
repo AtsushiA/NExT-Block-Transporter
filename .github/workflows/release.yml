@@ -49,6 +49,7 @@ jobs:
           # 配布用に開発関連ファイルを除外してスラッグ名のフォルダへ複製し zip 化する。
           # SPEC は翻訳版(SPEC.en.md 等)も開発者向けドキュメントなのでワイルドカードで一括除外する。
           # README は利用者向けなので翻訳版も含めて同梱する。
+          # .nvmrc(Nodeバージョン固定)と blueprint.json(Playground用)も開発・デモ用のため除外する。
           rsync -av \
             --exclude='.git' \
             --exclude='.github' \
@@ -64,6 +65,8 @@ jobs:
             --exclude='.gitignore' \
             --exclude='.distignore' \
             --exclude='SPEC*.md' \
+            --exclude='.nvmrc' \
+            --exclude='blueprint.json' \
             ./ "${SLUG}/"
           zip -r "${SLUG}-${VERSION}.zip" "${SLUG}/"
 
