@@ -44,7 +44,7 @@ class NBT_Rest_Controller {
 			array(
 				'methods'             => 'POST',
 				'callback'            => array( $this, 'handle_import_start' ),
-				'permission_callback' => array( $this, 'permission_check' ),
+				'permission_callback' => array( $this, 'import_permission_check' ),
 			)
 		);
 
@@ -54,7 +54,7 @@ class NBT_Rest_Controller {
 			array(
 				'methods'             => 'POST',
 				'callback'            => array( $this, 'handle_import_process_next' ),
-				'permission_callback' => array( $this, 'permission_check' ),
+				'permission_callback' => array( $this, 'import_permission_check' ),
 				'args'                => array(
 					'session_id' => array(
 						'required' => true,
@@ -70,7 +70,7 @@ class NBT_Rest_Controller {
 			array(
 				'methods'             => 'POST',
 				'callback'            => array( $this, 'handle_import_finish' ),
-				'permission_callback' => array( $this, 'permission_check' ),
+				'permission_callback' => array( $this, 'import_permission_check' ),
 				'args'                => array(
 					'session_id' => array(
 						'required' => true,
@@ -88,6 +88,18 @@ class NBT_Rest_Controller {
 	 */
 	public function permission_check() {
 		return current_user_can( 'edit_posts' );
+	}
+
+	/**
+	 * インポートの権限を判定する
+	 *
+	 * インポートはメディアライブラリへファイルを登録するため、投稿編集権限に加えて
+	 * メディアのアップロード権限(upload_files)を要求する(投稿者ロール等による迂回を防ぐ)。
+	 *
+	 * @return bool 権限があれば true
+	 */
+	public function import_permission_check() {
+		return current_user_can( 'edit_posts' ) && current_user_can( 'upload_files' );
 	}
 
 	/**
@@ -210,7 +222,18 @@ class NBT_Rest_Controller {
 	 */
 	private function error_status( WP_Error $error ) {
 		$not_found_codes   = array( 'nbt_session_not_found' );
-		$bad_request_codes = array( 'nbt_invalid_session', 'nbt_session_invalid', 'nbt_session_incomplete' );
+		$bad_request_codes = array(
+			'nbt_invalid_session',
+			'nbt_session_invalid',
+			'nbt_session_incomplete',
+			// 不正・過大なパッケージはクライアント側の入力不備として扱う。
+			'nbt_zip_open_failed',
+			'nbt_zip_unsafe_path',
+			'nbt_zip_too_many',
+			'nbt_zip_too_large',
+			'nbt_manifest_missing',
+			'nbt_manifest_invalid',
+		);
 
 		if ( in_array( $error->get_error_code(), $not_found_codes, true ) ) {
 			return 404;

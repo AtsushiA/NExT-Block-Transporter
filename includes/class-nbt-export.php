@@ -270,25 +270,37 @@ class NBT_Export {
 	 * @return array{path:string, size_slug:string}|false 解決できない場合はfalse
 	 */
 	private function resolve_source_file( $url, $attachment_id ) {
-		// 添付IDが分かる場合はオリジナル画像を優先する。
-		if ( $attachment_id ) {
-			$original_path = wp_get_original_image_path( $attachment_id );
-			if ( ! $original_path ) {
-				// 画像以外のメディア(PDF等)向けフォールバック。
-				$original_path = get_attached_file( $attachment_id );
+		// マークアップ(=リクエスト送信者が自由に書ける入力)中のIDが添付ファイルを指す場合のみ採用する。
+		$attachment = $attachment_id ? get_post( $attachment_id ) : null;
+
+		if ( $attachment && 'attachment' === $attachment->post_type ) {
+			// 非公開投稿に添付されたメディア等、閲覧権限の無い添付ファイルは持ち出させない。
+			// (URLフォールバックで同じファイルを読まれないよう、ここで打ち切る)
+			if ( ! current_user_can( 'read_post', $attachment->ID ) ) {
+				return false;
 			}
 
-			if ( $original_path && file_exists( $original_path ) ) {
+			$original_path = wp_get_original_image_path( $attachment->ID );
+			if ( ! $original_path ) {
+				// 画像以外のメディア(PDF等)向けフォールバック。
+				$original_path = get_attached_file( $attachment->ID );
+			}
+
+			// 添付ファイルのパスもuploads配下に限定する(メタ値の改ざん等でuploads外を指す場合に備える)。
+			$upload_dir    = wp_upload_dir();
+			$original_path = $original_path ? NBT_FS::within_dir( $original_path, $upload_dir['basedir'] ) : false;
+
+			if ( $original_path && is_file( $original_path ) ) {
 				return array(
 					'path'      => $original_path,
-					'size_slug' => $this->detect_size_slug( $url, $attachment_id ),
+					'size_slug' => $this->detect_size_slug( $url, $attachment->ID ),
 				);
 			}
 		}
 
 		// 添付IDが不明・オリジナルが見つからない場合は、URLが指すファイルそのものを実体として使う。
 		$local_path = $this->resolve_local_path( $url );
-		if ( ! $local_path || ! file_exists( $local_path ) ) {
+		if ( ! $local_path ) {
 			return false;
 		}
 
@@ -323,23 +335,44 @@ class NBT_Export {
 	/**
 	 * アップロードURLをサーバー上の実ファイルパスに変換する
 	 *
+	 * メディアライブラリに登録されていないファイルのフォールバック経路のため、
+	 * uploads配下にある他プラグインの非公開ファイル(ログ・バックアップ・保護された
+	 * ダウンロード商品等)を持ち出されないよう、以下をすべて満たすものに限定する。
+	 *   - 実パスがuploads配下に収まり、本プラグインの一時作業フォルダ外であること
+	 *   - 実内容まで検証した画像ファイルで、サイトで許可されたMIMEタイプであること
+	 *
 	 * @param string $url 変換対象のメディアURL。
 	 * @return string|false
 	 */
 	private function resolve_local_path( $url ) {
 		$upload_dir = wp_upload_dir();
 
-		if ( 0 !== strpos( $url, $upload_dir['baseurl'] ) ) {
+		if ( 0 !== strpos( $url, trailingslashit( $upload_dir['baseurl'] ) ) ) {
 			return false;
 		}
 
-		$relative  = str_replace( $upload_dir['baseurl'], '', $url );
-		$candidate = $upload_dir['basedir'] . $relative;
+		// クエリ文字列・フラグメントは実ファイルパスに含めない。
+		$relative  = (string) wp_parse_url( substr( $url, strlen( $upload_dir['baseurl'] ) ), PHP_URL_PATH );
+		$candidate = $upload_dir['basedir'] . rawurldecode( $relative );
 
 		// URLに `../` 等が含まれる細工でuploads外(wp-config.php等)を指すのを防ぐため、
 		// 実パスがuploadsディレクトリ内に収まっていることを検証する。
 		$safe_path = NBT_FS::within_dir( $candidate, $upload_dir['basedir'] );
 		if ( ! $safe_path || ! is_file( $safe_path ) ) {
+			return false;
+		}
+
+		// 一時作業フォルダ(他ユーザーのエクスポートZIP・インポート展開物)は対象外。
+		if ( NBT_FS::within_dir( $safe_path, trailingslashit( $upload_dir['basedir'] ) . NBT_FS::TMP_DIRNAME ) ) {
+			return false;
+		}
+
+		// 実内容を検証した画像のみ許可する(拡張子偽装やログ・アーカイブ等の持ち出しを防ぐ)。
+		$check = wp_check_filetype_and_ext( $safe_path, wp_basename( $safe_path ) );
+		if ( empty( $check['type'] ) || 0 !== strpos( $check['type'], 'image/' ) || ! wp_get_image_mime( $safe_path ) ) {
+			return false;
+		}
+		if ( ! in_array( $check['type'], array_values( get_allowed_mime_types() ), true ) ) {
 			return false;
 		}
 
