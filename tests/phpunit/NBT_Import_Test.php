@@ -22,6 +22,18 @@ class NBT_Import_Test extends WP_UnitTestCase {
 	private $created_attachment_ids = array();
 
 	/**
+	 * 各テスト前に、インポート権限(upload_files)を持つ編集者としてログインする
+	 *
+	 * (REST経由では常にログイン済みユーザーとして実行され、セッションもユーザーに紐付くため)
+	 *
+	 * @return void
+	 */
+	public function set_up() {
+		parent::set_up();
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'editor' ) ) );
+	}
+
+	/**
 	 * 各テスト後に、作成した添付ファイルと一時作業フォルダ(nbt-tmp)の中身を削除する
 	 *
 	 * @return void
@@ -510,5 +522,184 @@ class NBT_Import_Test extends WP_UnitTestCase {
 			$this->assertNotSame( $existing_id, $item['new_attachment_id'], $case['test_condition_name'] . '(既存IDが採用されないこと)' );
 			$this->assertFalse( $item['reused'], $case['test_condition_name'] . '(reusedがfalseになること)' );
 		}
+	}
+
+	/**
+	 * 任意のエントリ(エントリ名 => 内容)でテスト用ZIPを作る
+	 *
+	 * @param array $entries エントリ名 => 文字列内容。
+	 * @return string 作成したZIPの絶対パス
+	 */
+	private function build_raw_zip( $entries ) {
+		$zip_path = trailingslashit( NBT_FS::get_tmp_dir() ) . 'nbt-test-raw-' . wp_generate_password( 8, false ) . '.zip';
+		$zip      = new ZipArchive();
+		$this->assertTrue( $zip->open( $zip_path, ZipArchive::CREATE | ZipArchive::OVERWRITE ) === true );
+		foreach ( $entries as $name => $content ) {
+			$zip->addFromString( $name, $content );
+		}
+		$zip->close();
+		return $zip_path;
+	}
+
+	/**
+	 * 最小限の正しい manifest.json の内容を返す
+	 *
+	 * @param array $media manifest.media[]。
+	 * @return string JSON文字列
+	 */
+	private function minimal_manifest( $media = array() ) {
+		return wp_json_encode(
+			array(
+				'format_version' => '1.0',
+				'block_markup'   => '<!-- wp:paragraph --><p>hello</p><!-- /wp:paragraph -->',
+				'media'          => $media,
+			)
+		);
+	}
+
+	/**
+	 * NBT_Import::start_session() は manifest.json と許可された拡張子の media/ 直下ファイルだけを展開し、
+	 * PHP・.htaccess・.user.ini・多重拡張子・サブフォルダ等はWebから到達可能な展開先へ書き出さないことを確認する
+	 *
+	 * @return void
+	 */
+	public function test_start_session_extracts_only_allowlisted_entries() {
+		$jpeg     = file_get_contents( DIR_TESTDATA . '/images/canola.jpg' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+		$zip_path = $this->build_raw_zip(
+			array(
+				'manifest.json'        => $this->minimal_manifest(),
+				'shell.php'            => '<?php echo 1;',
+				'.htaccess'            => 'Require all granted',
+				'.user.ini'            => 'auto_prepend_file=shell.php',
+				'media/shell.php'      => '<?php echo 1;',
+				'media/shell.phtml'    => '<?php echo 1;',
+				'media/shell.php.jpg'  => '<?php echo 1;',
+				'media/.htaccess'      => 'AddType application/x-httpd-php .jpg',
+				'media/sub/nested.jpg' => $jpeg,
+				'media/readme.txt.exe' => 'x',
+				'media/media-0.jpg'    => $jpeg,
+			)
+		);
+
+		$start = ( new NBT_Import() )->start_session( $zip_path );
+		$this->assertIsArray( $start, '前提: 不要なエントリを含んでいてもセッションは開始できること' );
+
+		$extract_to = NBT_FS::get_tmp_dir() . 'extract-' . $start['session_id'] . '/';
+
+		$this->assertFileExists( $extract_to . 'manifest.json', 'manifest.json は展開されること' );
+		$this->assertFileExists( $extract_to . 'media/media-0.jpg', '許可された拡張子のメディアは展開されること' );
+
+		$not_extracted = array( 'shell.php', '.user.ini', 'media/shell.php', 'media/shell.phtml', 'media/shell.php.jpg', 'media/.htaccess', 'media/sub/nested.jpg', 'media/readme.txt.exe' );
+		foreach ( $not_extracted as $entry ) {
+			$this->assertFileDoesNotExist( $extract_to . $entry, "危険・想定外のエントリ {$entry} は展開されないこと" );
+		}
+
+		// 展開先直下の .htaccess はZIP由来ではなく、本プラグインが設置した全拒否設定であること。
+		$htaccess = file_get_contents( $extract_to . '.htaccess' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+		$this->assertStringContainsString( 'Require all denied', $htaccess, '展開先にはアクセス全拒否の .htaccess が設置されること' );
+		$this->assertStringNotContainsString( 'Require all granted', $htaccess, 'ZIP内の .htaccess で上書きされないこと' );
+	}
+
+	/**
+	 * NBT_Import::start_session() は zip-slip(展開先の外を指すエントリ名)を含むパッケージを拒否することを確認する
+	 *
+	 * @return void
+	 */
+	public function test_start_session_rejects_zip_slip_entries() {
+		$test_cases = array(
+			'親参照の場合'      => '../../evil.jpg',
+			'絶対パスの場合'     => '/tmp/evil.jpg',
+			'バックスラッシュの場合' => 'media\\..\\..\\evil.jpg',
+		);
+
+		foreach ( $test_cases as $condition => $entry_name ) {
+			$zip_path = $this->build_raw_zip(
+				array(
+					'manifest.json' => $this->minimal_manifest(),
+					$entry_name     => 'x',
+				)
+			);
+
+			$result = ( new NBT_Import() )->start_session( $zip_path );
+			$this->assertWPError( $result, "{$condition} => WP_Errorが返ること" );
+			$this->assertSame( 'nbt_zip_unsafe_path', $result->get_error_code(), "{$condition} => nbt_zip_unsafe_path" );
+		}
+	}
+
+	/**
+	 * NBT_Import::start_session() は展開後合計サイズをZIPヘッダーの自己申告値ではなく実際に書き出したバイト数で制限することを確認する
+	 *
+	 * @return void
+	 */
+	public function test_start_session_limits_actual_extracted_size() {
+		$limit = static function () {
+			return 2048;
+		};
+		add_filter( 'nbt_import_max_total_size', $limit );
+
+		$zip_path = $this->build_raw_zip(
+			array(
+				'manifest.json'     => $this->minimal_manifest(),
+				'media/media-0.jpg' => str_repeat( 'A', 100000 ),
+			)
+		);
+		$result   = ( new NBT_Import() )->start_session( $zip_path );
+
+		remove_filter( 'nbt_import_max_total_size', $limit );
+
+		$this->assertWPError( $result, '展開後サイズが上限を超える場合 => WP_Errorが返ること' );
+		$this->assertSame( 'nbt_zip_too_large', $result->get_error_code() );
+		$this->assertSame( array(), glob( NBT_FS::get_tmp_dir() . 'extract-*', GLOB_ONLYDIR ), '失敗時は展開先フォルダが残らないこと' );
+	}
+
+	/**
+	 * インポートセッションは開始したユーザーに紐付き、他のユーザーはセッションIDを知っていても続行できないことを確認する
+	 *
+	 * @return void
+	 */
+	public function test_session_is_bound_to_the_user_who_started_it() {
+		$package = $this->build_test_package( 1 );
+		$start   = ( new NBT_Import() )->start_session( $package['zip_path'] );
+		$this->assertIsArray( $start );
+
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'editor' ) ) );
+
+		$next = ( new NBT_Import() )->process_next( $start['session_id'] );
+		$this->assertWPError( $next, '別ユーザーの場合 => process_next() はWP_Errorになること' );
+		$this->assertSame( 'nbt_session_invalid', $next->get_error_code() );
+
+		$finish = ( new NBT_Import() )->finish_session( $start['session_id'] );
+		$this->assertWPError( $finish, '別ユーザーの場合 => finish_session() はWP_Errorになること' );
+	}
+
+	/**
+	 * NBT_Import::start_session() は original_url が空・文字列以外のメディア要素を処理対象から除外することを確認する
+	 *
+	 * @return void
+	 */
+	public function test_start_session_ignores_media_items_with_invalid_original_url() {
+		$zip_path = $this->build_raw_zip(
+			array(
+				'manifest.json' => $this->minimal_manifest(
+					array(
+						array(
+							'original_url' => '',
+							'archive_path' => 'media/media-0.jpg',
+							'resolved'     => true,
+						),
+						array(
+							'original_url' => array( 'x' ),
+							'archive_path' => 'media/media-0.jpg',
+							'resolved'     => true,
+						),
+						'not-an-array',
+					)
+				),
+			)
+		);
+
+		$start = ( new NBT_Import() )->start_session( $zip_path );
+		$this->assertIsArray( $start );
+		$this->assertSame( 0, $start['total'], '不正なoriginal_urlのメディアはpendingに含まれないこと' );
 	}
 }

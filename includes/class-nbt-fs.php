@@ -84,6 +84,28 @@ class NBT_FS {
 	}
 
 	/**
+	 * Web経由のアクセスを一切必要としないフォルダ(インポートの展開先等)を保護する
+	 *
+	 * Apache環境向けに全アクセスを拒否する .htaccess と、リスティング防止用の index.php を設置する。
+	 * (nginx等 .htaccess を解釈しない環境向けには、展開するファイル自体を許可リストで絞っている)
+	 *
+	 * @param string $dir 保護するフォルダの絶対パス。
+	 * @return void
+	 */
+	public static function protect_dir( $dir ) {
+		$dir = trailingslashit( $dir );
+		if ( ! is_dir( $dir ) ) {
+			return;
+		}
+
+		$htaccess  = "Options -Indexes\n";
+		$htaccess .= "<IfModule mod_authz_core.c>\n\tRequire all denied\n</IfModule>\n";
+		$htaccess .= "<IfModule !mod_authz_core.c>\n\tDeny from all\n</IfModule>\n";
+		file_put_contents( $dir . '.htaccess', $htaccess ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.WP.AlternativeFunctions.file_put_contents_file_put_contents -- 自プラグイン管理下の一時フォルダ保護ファイルの設置のため。
+		file_put_contents( $dir . 'index.php', "<?php\n// Silence is golden.\n" ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.WP.AlternativeFunctions.file_put_contents_file_put_contents -- 自プラグイン管理下の一時フォルダ保護ファイルの設置のため。
+	}
+
+	/**
 	 * 一時作業フォルダ内の古いファイル・フォルダを削除する
 	 *
 	 * @return void

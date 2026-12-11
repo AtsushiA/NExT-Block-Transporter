@@ -94,6 +94,13 @@ CI instead points `WP_TESTS_ABSPATH` at a separately downloaded WordPress core (
 
 ## Changelog
 
+### 0.4.1
+
+- [ Security ] On import, stop extracting the whole ZIP and extract only manifest.json and media files with allowed extensions (fixes bundled .php / .htaccess files being written to a public directory)
+- [ Security ] On export, fix taking out attachments the user cannot read and non-image files under uploads
+- [ Security ] Require the `upload_files` capability for import and bind import sessions to the user who started them
+- [ Security ] Limit the extracted ZIP size by the bytes actually written, and tighten validation of manifest.json size and content
+
 ### 0.4.0
 
 - [ Feature ] When importing between sites of the same lineage (e.g. staging to production), reuse an existing media item whose attachment ID and original image file name both match, preventing duplicate entries in the media library

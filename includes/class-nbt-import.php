@@ -40,6 +40,21 @@ class NBT_Import {
 	const SESSION_ID_PATTERN = '/^[A-Za-z0-9]{10,64}$/';
 
 	/**
+	 * パッケージ内で展開を許可するメディアファイルのエントリ名形式(media/直下の単一ファイルのみ)
+	 */
+	const MEDIA_ENTRY_PATTERN = '#^media/[A-Za-z0-9][A-Za-z0-9._-]*$#';
+
+	/**
+	 * サーバー設定によってはスクリプトとして実行されうる拡張子(MIME許可設定に関わらず常に拒否する)
+	 */
+	const EXECUTABLE_EXT_PATTERN = '/\.(php\d*|phtml|phar|pht|phps|cgi|pl|py|sh|asp|aspx|jsp|shtml?|htaccess|user\.ini)$/i';
+
+	/**
+	 * Manifest.json の最大サイズ(バイト)
+	 */
+	const MAX_MANIFEST_SIZE = 10485760;
+
+	/**
 	 * アップロードされたZIPパッケージを展開し、インポートセッションを開始する
 	 *
 	 * ZIPの展開とmanifest.jsonの読み込みのみを行い、メディアの登録は行わない
@@ -56,6 +71,7 @@ class NBT_Import {
 		$session_id = wp_generate_password( 20, false );
 		$extract_to = $tmp_dir . 'extract-' . $session_id . '/';
 		wp_mkdir_p( $extract_to );
+		NBT_FS::protect_dir( $extract_to );
 
 		$zip = new ZipArchive();
 		if ( true !== $zip->open( $zip_file_path ) ) {
@@ -79,6 +95,11 @@ class NBT_Import {
 			return new WP_Error( 'nbt_manifest_missing', __( 'manifest.jsonが見つかりません。パッケージ形式が不正です。', 'next-block-transporter' ) );
 		}
 
+		if ( filesize( $manifest_path ) > self::MAX_MANIFEST_SIZE ) {
+			NBT_FS::delete_dir( $extract_to );
+			return new WP_Error( 'nbt_manifest_invalid', __( 'manifest.jsonの内容が不正です。', 'next-block-transporter' ) );
+		}
+
 		$manifest = json_decode( file_get_contents( $manifest_path ), true ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- ZIP展開先のローカルファイル読み込みのため。
 		if ( ! is_array( $manifest ) || empty( $manifest['block_markup'] ) || ! is_string( $manifest['block_markup'] ) ) {
 			NBT_FS::delete_dir( $extract_to );
@@ -97,16 +118,24 @@ class NBT_Import {
 
 		// エクスポート元で解決できなかったメディア(resolved=false)は登録処理が不要なので、
 		// この時点で処理待ちキューから除外しておく(URLはそのまま・imported_mediaにも計上しない)。
+		// manifestは外部入力のため、置換キーとなる original_url が空でない文字列のものだけを受け付ける
+		// (空キーは strtr() を壊し、配列等は状態ファイルのキーとして扱えないため)。
 		$pending = array_values(
 			array_filter(
 				$manifest_media,
 				function ( $media_item ) {
-					return ! empty( $media_item['resolved'] );
+					return is_array( $media_item )
+						&& ! empty( $media_item['resolved'] )
+						&& isset( $media_item['original_url'] )
+						&& is_string( $media_item['original_url'] )
+						&& '' !== $media_item['original_url'];
 				}
 			)
 		);
 
 		$state = array(
+			// 他ユーザーがセッションIDを入手しても続行できないよう、開始したユーザーに紐付ける。
+			'user_id'        => get_current_user_id(),
 			'block_markup'   => $manifest['block_markup'],
 			'pending'        => $pending,
 			'url_map'        => array(),
@@ -342,7 +371,16 @@ class NBT_Import {
 		}
 
 		$data = json_decode( file_get_contents( $path ), true ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- 自プラグイン管理下の一時状態ファイル読み込みのため。
-		return is_array( $data ) ? $data : null;
+		if ( ! is_array( $data ) ) {
+			return null;
+		}
+
+		// セッションを開始したユーザー以外からの続行は、存在しないセッションとして扱う。
+		if ( ! isset( $data['user_id'] ) || get_current_user_id() !== (int) $data['user_id'] ) {
+			return null;
+		}
+
+		return $data;
 	}
 
 	/**
@@ -357,36 +395,55 @@ class NBT_Import {
 	}
 
 	/**
-	 * ZIPを展開先の外へ書き出さないよう検査しながら安全に展開する
+	 * ZIPを検査しながら、許可したエントリだけを安全に展開する
 	 *
-	 * Zip-slip(`../` や絶対パスのエントリ名で展開先の外へ書き出す攻撃)と、
-	 * zip爆弾(過大なエントリ数・展開後サイズ)を防ぐ。
+	 * 展開先はuploads配下(Webから到達可能)のため、ZIPを一括展開すると同梱された
+	 * `.php` や `.htaccess` / `.user.ini` がサーバー設定によっては実行・解釈されうる。
+	 * これを防ぐため、`extractTo()` による一括展開は行わず、以下だけを1件ずつ書き出す。
+	 *   - `manifest.json`
+	 *   - `media/` 直下の単一ファイルのうち、実行系でなく、サイトで許可されたMIMEタイプの拡張子を持つもの
+	 * それ以外のエントリ(ドットファイル・サブフォルダ・未知のファイル)は無視する。
+	 *
+	 * あわせて Zip-slip(`../` や絶対パスのエントリ名で展開先の外へ書き出す攻撃)と、
+	 * zip爆弾(過大なエントリ数・展開後サイズ)を防ぐ。展開後サイズはZIPヘッダーの自己申告値ではなく
+	 * 実際に書き出したバイト数で判定する。
 	 *
 	 * @param ZipArchive $zip        オープン済みのZIPアーカイブ。
 	 * @param string     $extract_to 展開先の絶対パス(末尾スラッシュ付き)。
 	 * @return true|WP_Error 成功時true、危険を検知した場合はWP_Error
 	 */
 	private function safe_extract( $zip, $extract_to ) {
-		// 展開エントリ数・展開後合計サイズの上限(zip爆弾対策)。
-		$max_entries    = 2000;
-		$max_total_size = 500 * 1024 * 1024;
+		/**
+		 * インポート時に展開するエントリ数の上限(zip爆弾対策)
+		 *
+		 * @param int $max_entries 上限件数。
+		 */
+		$max_entries = (int) apply_filters( 'nbt_import_max_entries', 2000 );
+
+		/**
+		 * インポート時の展開後合計サイズの上限(バイト、zip爆弾・ディスク枯渇対策)
+		 *
+		 * @param int $max_total_size 上限バイト数。
+		 */
+		$max_total_size = (int) apply_filters( 'nbt_import_max_total_size', 500 * 1024 * 1024 );
 		$num_files      = $zip->numFiles;
 
 		if ( $num_files > $max_entries ) {
 			return new WP_Error( 'nbt_zip_too_many', __( 'パッケージ内のファイル数が多すぎます。', 'next-block-transporter' ) );
 		}
 
-		$total_size = 0;
+		$allowed_exts = $this->get_allowed_extensions();
+		$entries      = array();
+
+		// 1パス目: 全エントリ名を検査し、展開対象を決める(1件でも危険なパスがあれば何も書き出さない)。
 		for ( $i = 0; $i < $num_files; $i++ ) {
-			$stat = $zip->statIndex( $i );
-			if ( false === $stat ) {
+			$entry_name = $zip->getNameIndex( $i );
+			if ( false === $entry_name ) {
 				continue;
 			}
 
-			$entry_name = $stat['name'];
-
-			// 絶対パス・ドライブレター・親参照を含むエントリ名は拒否する。
-			if ( '/' === substr( $entry_name, 0, 1 ) || preg_match( '#(^|/)\.\.(/|$)#', $entry_name ) || preg_match( '#^[a-zA-Z]:#', $entry_name ) ) {
+			// 絶対パス・ドライブレター・親参照・バックスラッシュ・NULバイトを含むエントリ名は拒否する。
+			if ( '/' === substr( $entry_name, 0, 1 ) || preg_match( '#(^|/)\.\.(/|$)#', $entry_name ) || preg_match( '#^[a-zA-Z]:#', $entry_name ) || false !== strpos( $entry_name, '\\' ) || false !== strpos( $entry_name, "\0" ) ) {
 				return new WP_Error( 'nbt_zip_unsafe_path', __( 'パッケージ内に不正なパスが含まれています。', 'next-block-transporter' ) );
 			}
 
@@ -395,18 +452,98 @@ class NBT_Import {
 				return new WP_Error( 'nbt_zip_unsafe_path', __( 'パッケージ内に不正なパスが含まれています。', 'next-block-transporter' ) );
 			}
 
-			$total_size += isset( $stat['size'] ) ? (int) $stat['size'] : 0;
-			if ( $total_size > $max_total_size ) {
+			if ( $this->is_extractable_entry( $entry_name, $allowed_exts ) ) {
+				$entries[ $i ] = $entry_name;
+			}
+		}
+
+		// 2パス目: 展開対象だけをストリームで書き出し、実バイト数で合計サイズを制限する。
+		$total_size = 0;
+		foreach ( $entries as $index => $entry_name ) {
+			$dest = $extract_to . $entry_name;
+			wp_mkdir_p( dirname( $dest ) );
+
+			$in = $zip->getStream( $entry_name );
+			if ( ! $in ) {
+				return new WP_Error( 'nbt_zip_extract_failed', __( 'パッケージの展開に失敗しました。', 'next-block-transporter' ) );
+			}
+			$out = fopen( $dest, 'wb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- ZIPエントリをサイズ制限つきでストリーム展開するため。
+			if ( ! $out ) {
+				fclose( $in ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+				return new WP_Error( 'nbt_zip_extract_failed', __( 'パッケージの展開に失敗しました。', 'next-block-transporter' ) );
+			}
+
+			$too_large = false;
+			while ( ! feof( $in ) ) {
+				$chunk = fread( $in, 1048576 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+				if ( false === $chunk ) {
+					break;
+				}
+				$total_size += strlen( $chunk );
+				if ( $total_size > $max_total_size ) {
+					$too_large = true;
+					break;
+				}
+				fwrite( $out, $chunk ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+			}
+			fclose( $in ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+			fclose( $out ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+
+			if ( $too_large ) {
 				return new WP_Error( 'nbt_zip_too_large', __( 'パッケージの展開後サイズが大きすぎます。', 'next-block-transporter' ) );
 			}
 		}
 
-		// 全エントリが安全と確認できたので展開する。
-		if ( ! $zip->extractTo( $extract_to ) ) {
-			return new WP_Error( 'nbt_zip_extract_failed', __( 'パッケージの展開に失敗しました。', 'next-block-transporter' ) );
+		return true;
+	}
+
+	/**
+	 * ZIPエントリが展開対象(manifest.json、または許可された拡張子のmedia/直下ファイル)かを判定する
+	 *
+	 * @param string   $entry_name   ZIP内のエントリ名。
+	 * @param string[] $allowed_exts 許可する拡張子(小文字)の一覧。
+	 * @return bool 展開してよければ true
+	 */
+	private function is_extractable_entry( $entry_name, $allowed_exts ) {
+		if ( 'manifest.json' === $entry_name ) {
+			return true;
 		}
 
-		return true;
+		if ( ! preg_match( self::MEDIA_ENTRY_PATTERN, $entry_name ) ) {
+			return false;
+		}
+
+		// `shell.php.jpg` のような多重拡張子でも、途中に実行系拡張子があれば拒否する
+		// (Apacheの AddHandler 設定では途中の拡張子でもPHPとして実行されうるため)。
+		$basename = basename( $entry_name );
+		$parts    = explode( '.', $basename );
+		array_shift( $parts );
+		foreach ( $parts as $part ) {
+			if ( preg_match( self::EXECUTABLE_EXT_PATTERN, '.' . $part ) ) {
+				return false;
+			}
+		}
+
+		$ext = strtolower( (string) pathinfo( $basename, PATHINFO_EXTENSION ) );
+		return '' !== $ext && in_array( $ext, $allowed_exts, true );
+	}
+
+	/**
+	 * 現在のユーザー・サイト設定でアップロードが許可されている拡張子の一覧を返す
+	 *
+	 * @return string[] 拡張子(小文字)の一覧
+	 */
+	private function get_allowed_extensions() {
+		$exts = array();
+		foreach ( array_keys( get_allowed_mime_types() ) as $ext_pattern ) {
+			foreach ( explode( '|', $ext_pattern ) as $ext ) {
+				$ext = strtolower( $ext );
+				if ( ! preg_match( self::EXECUTABLE_EXT_PATTERN, '.' . $ext ) ) {
+					$exts[] = $ext;
+				}
+			}
+		}
+		return $exts;
 	}
 
 	/**

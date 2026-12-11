@@ -167,19 +167,21 @@ Response:
 }
 ```
 
-Permissions: All of the above require the `edit_posts` capability (`current_user_can`).
+Permissions: Export requires `edit_posts`. Import (`/import/*`) registers files in the media library, so it requires `upload_files` in addition to `edit_posts` (`current_user_can`).
 
 ## 4.5 Security Policy
 
 The package (ZIP) and manifest are treated as **untrusted input** brought in from outside.
 
-- **File resolution on export**: When resolving the actual file from a URL in the markup, it verifies that the real path stays within the uploads directory (`NBT_FS::within_dir()`), so that `../` etc. cannot point outside uploads (to `wp-config.php`, etc.).
-- **ZIP extraction (zip-slip / zip-bomb countermeasures)**: Before extracting all entries at once with `extractTo()`, it inspects every entry and rejects entry names containing an absolute path, `../`, or a drive letter, as well as paths pointing outside the extraction destination. It also caps the number of entries (max 2000) and the total size after extraction (max 500MB).
+- **File resolution on export**: The markup is input freely written by the requester, so resolution is restricted as follows.
+  - When the file is resolved via an attachment ID, read permission is checked with `current_user_can( 'read_post', $id )` (media attached to someone else's private post cannot be taken out), and the real path must stay within uploads.
+  - A URL outside the media library is accepted only when its real path is within uploads (`NBT_FS::within_dir()`), outside the plugin's temporary folder, and the file is an image verified by its content (`wp_check_filetype_and_ext()` + `wp_get_image_mime()`). This prevents taking out other plugins' logs, backups, protected downloadable products, etc. stored under uploads.
+- **ZIP extraction (zip-slip / zip-bomb / executable-file countermeasures)**: The extraction destination is under uploads and reachable from the web, so the package is never extracted in bulk with `extractTo()`. Every entry name is inspected first, rejecting absolute paths, `../`, drive letters, backslashes and paths pointing outside the destination. Then only `manifest.json` and single files directly under `media/` whose extension is not executable (`.php` / `.phtml` / `.phar` etc., including double extensions) and is allowed by `get_allowed_mime_types()` are written out one by one (dotfiles such as `.htaccess` / `.user.ini` and subfolders are ignored). A deny-all `.htaccess` is placed in the destination folder. The number of entries (default 2000, `nbt_import_max_entries` filter) and the total extracted size (default 500MB, `nbt_import_max_total_size` filter) are capped, and the size is measured by the bytes actually written rather than the size declared in the ZIP header. manifest.json is limited to 10MB.
 - **The `archive_path` in the manifest**: As external input, it is verified to stay within the extraction destination before being read (so path traversal cannot make it copy an arbitrary file into the media library).
 - **Extension-spoofing countermeasure**: On media registration, it checks the consistency between the file's actual content and the extension with `wp_check_filetype_and_ext()`, and accepts only formats allowed by `get_allowed_mime_types()`.
 - **Protection of temporary files**: `uploads/nbt-tmp/` is generated with hard-to-guess file names (20-character token), directory listing is disabled with `index.php`, and files exceeding the TTL (1 hour) are deleted by cron and at generation time.
   * Note: since the download URL is on a public directory, a third party who knows the URL can retrieve it within the TTL. When handling highly confidential packages, consider changing to authenticated streaming delivery (future task).
-- **Validation of the import session ID**: The `session_id` accepted by `/import/process-next` and `/import/finish` is validated as alphanumeric-only (`NBT_Import::SESSION_ID_PATTERN`), and the resulting real path is double-checked with `NBT_FS::within_dir()` to confirm it stays inside the temporary working folder before being treated as the extraction folder (preventing normalization bypasses into someone else's hard-to-guess session).
+- **Validation of the import session ID**: The `session_id` accepted by `/import/process-next` and `/import/finish` is validated as alphanumeric-only (`NBT_Import::SESSION_ID_PATTERN`), and the resulting real path is double-checked with `NBT_FS::within_dir()` to confirm it stays inside the temporary working folder before being treated as the extraction folder (preventing normalization bypasses into someone else's hard-to-guess session). Sessions are also bound to the user who started them, and continuation by any other user is rejected.
 
 ## 5. Not Yet Supported / Future Tasks (TODO)
 
