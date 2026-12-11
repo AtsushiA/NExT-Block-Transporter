@@ -101,7 +101,7 @@ CIでは `WP_TESTS_ABSPATH` で別途ダウンロードしたWordPress本体を�
 
 ## Changelog
 
-### Unreleased
+### 0.4.2
 
 - [ 不具合修正 ] インポート時にメディアライブラリへの登録(`wp_insert_attachment`)に失敗してもエラーにならず、不正なID 0 のまま処理が続き、コピーしたファイルが残る不具合を修正
 - [ 不具合修正 ] エクスポート時に manifest.json のJSON化に失敗すると、中身が空の壊れたパッケージを成功として返す不具合を修正

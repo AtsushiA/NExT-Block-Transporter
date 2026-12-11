@@ -97,7 +97,7 @@ CI instead points `WP_TESTS_ABSPATH` at a separately downloaded WordPress core (
 
 ## Changelog
 
-### Unreleased
+### 0.4.2
 
 - [ Bug fix ] Fix import not reporting an error when registering media in the library (`wp_insert_attachment`) fails, which continued with an invalid ID of 0 and left the copied file behind
 - [ Bug fix ] Fix export returning a broken package with an empty manifest as a success when JSON encoding of manifest.json fails
