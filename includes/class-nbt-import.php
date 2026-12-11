@@ -26,6 +26,8 @@ require_once ABSPATH . 'wp-admin/includes/media.php';
 
 /**
  * インポート処理を担うクラス
+ *
+ * @phpstan-type ParsedBlock array{blockName: string|null, attrs: array<string, mixed>, innerBlocks: array<array<mixed>>, innerHTML: string, innerContent: array<int, string|null>}
  */
 class NBT_Import {
 
@@ -100,7 +102,8 @@ class NBT_Import {
 			return new WP_Error( 'nbt_manifest_invalid', __( 'manifest.jsonの内容が不正です。', 'next-block-transporter' ) );
 		}
 
-		$manifest = json_decode( file_get_contents( $manifest_path ), true ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- ZIP展開先のローカルファイル読み込みのため。
+		$manifest_json = file_get_contents( $manifest_path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- ZIP展開先のローカルファイル読み込みのため。
+		$manifest      = false === $manifest_json ? null : json_decode( $manifest_json, true );
 		if ( ! is_array( $manifest ) || empty( $manifest['block_markup'] ) || ! is_string( $manifest['block_markup'] ) ) {
 			NBT_FS::delete_dir( $extract_to );
 			return new WP_Error( 'nbt_manifest_invalid', __( 'manifest.jsonの内容が不正です。', 'next-block-transporter' ) );
@@ -158,7 +161,7 @@ class NBT_Import {
 	 * 画像サイズ再生成)のみを行う。呼び出し側は remaining が 0 になるまで繰り返し呼ぶ。
 	 *
 	 * @param string $session_id start_session() が返したセッションID。
-	 * @return array{remaining:int, item:array|null}|WP_Error
+	 * @return array{remaining:int, item:array<string, mixed>|null}|WP_Error
 	 */
 	public function process_next( $session_id ) {
 		$extract_to = $this->resolve_session_dir( $session_id );
@@ -198,10 +201,10 @@ class NBT_Import {
 	/**
 	 * メディア1件をメディアライブラリへ登録し、状態(url_map/id_map/imported_media)を更新する
 	 *
-	 * @param array  $media_item manifest.json の media[] 要素1件分。
-	 * @param string $extract_to ZIP展開先の絶対パス(末尾スラッシュ付き)。
-	 * @param array  $state セッション状態(参照渡しで更新する)。
-	 * @return array|null 処理結果の要約(archive_pathが不正でスキップした場合はnull)
+	 * @param array<string, mixed> $media_item manifest.json の media[] 要素1件分。
+	 * @param string               $extract_to ZIP展開先の絶対パス(末尾スラッシュ付き)。
+	 * @param array<string, mixed> $state セッション状態(参照渡しで更新する)。
+	 * @return array<string, mixed>|null 処理結果の要約(archive_pathが不正でスキップした場合はnull)
 	 */
 	private function process_media_item( $media_item, $extract_to, &$state ) {
 		// archive_path はmanifest(外部入力)由来のため、そのまま結合するとパストラバーサルで
@@ -301,7 +304,7 @@ class NBT_Import {
 	 * remaining が 0 になるまで呼び切ってから finish_session() を呼ぶこと)。
 	 *
 	 * @param string $session_id start_session() が返したセッションID。
-	 * @return array{block_markup:string, imported_media:array}|WP_Error
+	 * @return array{block_markup:string, imported_media:array<int, array<string, mixed>>}|WP_Error
 	 */
 	public function finish_session( $session_id ) {
 		$extract_to = $this->resolve_session_dir( $session_id );
@@ -339,7 +342,7 @@ class NBT_Import {
 	/**
 	 * セッションIDからセッション展開先フォルダの実パスを検証つきで解決する
 	 *
-	 * @param string $session_id 検証対象のセッションID。
+	 * @param mixed $session_id 検証対象のセッションID。
 	 * @return string|WP_Error 展開先フォルダの絶対パス(末尾スラッシュ付き)、不正な場合はWP_Error
 	 */
 	private function resolve_session_dir( $session_id ) {
@@ -362,7 +365,7 @@ class NBT_Import {
 	 * セッション状態を状態ファイルから読み込む
 	 *
 	 * @param string $extract_to セッションの展開先フォルダの絶対パス。
-	 * @return array|null 状態(pending/url_map/id_map/imported_media/sideloaded等を含む連想配列)。読み込めない場合はnull
+	 * @return array<string, mixed>|null 状態(pending/url_map/id_map/imported_media/sideloaded等を含む連想配列)。読み込めない場合はnull
 	 */
 	private function read_state( $extract_to ) {
 		$path = $extract_to . self::STATE_FILENAME;
@@ -370,7 +373,8 @@ class NBT_Import {
 			return null;
 		}
 
-		$data = json_decode( file_get_contents( $path ), true ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- 自プラグイン管理下の一時状態ファイル読み込みのため。
+		$json = file_get_contents( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- 自プラグイン管理下の一時状態ファイル読み込みのため。
+		$data = false === $json ? null : json_decode( $json, true );
 		if ( ! is_array( $data ) ) {
 			return null;
 		}
@@ -386,8 +390,8 @@ class NBT_Import {
 	/**
 	 * セッション状態を状態ファイルへ保存する
 	 *
-	 * @param string $extract_to セッションの展開先フォルダの絶対パス。
-	 * @param array  $state 保存する状態。
+	 * @param string               $extract_to セッションの展開先フォルダの絶対パス。
+	 * @param array<string, mixed> $state 保存する状態。
 	 * @return void
 	 */
 	private function write_state( $extract_to, $state ) {
@@ -553,15 +557,15 @@ class NBT_Import {
 	 * - ブロック属性(コメントJSON): `id` / `mediaId` / `ids` と、文字列属性値に含まれる旧URL
 	 * - HTML(innerHTML / innerContent): 旧URL と `wp-image-{旧ID}` クラス
 	 *
-	 * @param array $blocks  parse_blocks() で得たブロック配列。
-	 * @param array $url_map 旧URL => 新URL のマップ。
-	 * @param array $id_map  旧attachment ID => 新attachment ID のマップ。
-	 * @return array 書き換え後のブロック配列
+	 * @param array<int|string, ParsedBlock> $blocks parse_blocks() で得たブロック配列。
+	 * @param array<string, string>          $url_map 旧URL => 新URL のマップ。
+	 * @param array<int, int>                $id_map 旧attachment ID => 新attachment ID のマップ。
+	 * @return array<int|string, ParsedBlock> 書き換え後のブロック配列
 	 */
 	private function replace_media_references( $blocks, $url_map, $id_map ) {
 		foreach ( $blocks as &$block ) {
 			// コメントJSON部分(attrs)を書き換える。
-			if ( ! empty( $block['attrs'] ) && is_array( $block['attrs'] ) ) {
+			if ( ! empty( $block['attrs'] ) ) {
 				$block['attrs'] = $this->replace_media_in_attrs( $block['attrs'], $url_map, $id_map );
 			}
 
@@ -576,7 +580,13 @@ class NBT_Import {
 
 			// 入れ子ブロック(innerBlocks)は再帰的に処理する。
 			if ( ! empty( $block['innerBlocks'] ) ) {
-				$block['innerBlocks'] = $this->replace_media_references( $block['innerBlocks'], $url_map, $id_map );
+				/**
+				 * Parse_blocks() の innerBlocks は親と同じ形のブロック配列(型エイリアスは再帰定義できないため明示する)。
+				 *
+				 * @var array<int|string, ParsedBlock> $inner_blocks
+				 */
+				$inner_blocks         = $block['innerBlocks'];
+				$block['innerBlocks'] = $this->replace_media_references( $inner_blocks, $url_map, $id_map );
 			}
 		}
 
@@ -586,10 +596,10 @@ class NBT_Import {
 	/**
 	 * ブロック属性配列内のメディア参照(attachment ID・URL)を書き換える
 	 *
-	 * @param array $attrs   ブロック属性(入れ子の配列を含む)。
-	 * @param array $url_map 旧URL => 新URL のマップ。
-	 * @param array $id_map  旧attachment ID => 新attachment ID のマップ。
-	 * @return array 書き換え後の属性配列
+	 * @param array<mixed>          $attrs ブロック属性(入れ子の配列を含む)。
+	 * @param array<string, string> $url_map 旧URL => 新URL のマップ。
+	 * @param array<int, int>       $id_map 旧attachment ID => 新attachment ID のマップ。
+	 * @return array<mixed> 書き換え後の属性配列
 	 */
 	private function replace_media_in_attrs( $attrs, $url_map, $id_map ) {
 		foreach ( $attrs as $key => $value ) {
@@ -619,9 +629,9 @@ class NBT_Import {
 	/**
 	 * HTML文字列内の旧URLと wp-image-{旧ID} クラスを書き換える
 	 *
-	 * @param string $html    書き換え対象のHTML。
-	 * @param array  $url_map 旧URL => 新URL のマップ。
-	 * @param array  $id_map  旧attachment ID => 新attachment ID のマップ。
+	 * @param string                $html    書き換え対象のHTML。
+	 * @param array<string, string> $url_map 旧URL => 新URL のマップ。
+	 * @param array<int, int>       $id_map 旧attachment ID => 新attachment ID のマップ。
 	 * @return string 書き換え後のHTML
 	 */
 	private function replace_media_in_html( $html, $url_map, $id_map ) {
@@ -636,7 +646,7 @@ class NBT_Import {
 		// wp-image-{旧ID} → wp-image-{新ID}へ置換する。
 		// (?!\d) で旧IDが別IDの一部にマッチする誤置換(例: 旧ID 12 と wp-image-123)を防ぎ、
 		// コールバックでの一括置換により連鎖置換(新IDが別の旧IDと衝突するケース)も防ぐ。
-		$html = preg_replace_callback(
+		$replaced = preg_replace_callback(
 			'/\bwp-image-(\d+)(?!\d)/',
 			function ( $matches ) use ( $id_map ) {
 				$old_id = (int) $matches[1];
@@ -645,7 +655,9 @@ class NBT_Import {
 			$html
 		);
 
-		return $html;
+		// 正規表現エンジンのエラー(バックトラック上限等)で null が返った場合は、
+		// HTMLを失わないよう URL 置換までの結果を返す。
+		return null === $replaced ? $html : $replaced;
 	}
 
 	/**
@@ -658,7 +670,7 @@ class NBT_Import {
 	 * ファイル名はエクスポート側と同じく、-scaled 等の縮小前のオリジナル画像
 	 * (`wp_get_original_image_path()`、画像以外は `get_attached_file()`)で比較する。
 	 *
-	 * @param array $media_item manifest.json の media[] 要素1件分。
+	 * @param array<string, mixed> $media_item manifest.json の media[] 要素1件分。
 	 * @return int 採用できる既存の添付ファイルID。該当なしの場合は0
 	 */
 	private function find_reusable_attachment( $media_item ) {
@@ -733,17 +745,26 @@ class NBT_Import {
 			'post_status'    => 'inherit',
 		);
 
-		$attachment_id = wp_insert_attachment( $attachment, $new_path );
+		// 第4引数を true にしないと失敗時に WP_Error ではなく 0 が返り、失敗を検知できない。
+		$attachment_id = wp_insert_attachment( $attachment, $new_path, 0, true );
 		if ( is_wp_error( $attachment_id ) ) {
+			// 登録に失敗した場合は、uploadsへコピー済みのファイルを残さない。
+			wp_delete_file( $new_path );
 			return $attachment_id;
 		}
 
 		$attachment_data = wp_generate_attachment_metadata( $attachment_id, $new_path );
 		wp_update_attachment_metadata( $attachment_id, $attachment_data );
 
+		$attachment_url = wp_get_attachment_url( $attachment_id );
+		if ( ! $attachment_url ) {
+			wp_delete_attachment( $attachment_id, true );
+			return new WP_Error( 'nbt_insert_attachment_failed', __( 'メディアライブラリへの登録に失敗しました。', 'next-block-transporter' ) );
+		}
+
 		return array(
 			'id'  => $attachment_id,
-			'url' => wp_get_attachment_url( $attachment_id ),
+			'url' => $attachment_url,
 		);
 	}
 }

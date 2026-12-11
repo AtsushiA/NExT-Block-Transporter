@@ -39,6 +39,22 @@ jobs:
       - name: Run phpcs
         run: composer run phpcs
 
+  phpstan:
+    name: PHPStan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          tools: composer
+          coverage: none
+      - name: Install Composer dependencies
+        run: composer install --no-interaction --prefer-dist
+      # 設定(レベル・対象パス・最低対応PHPバージョン)は phpstan.neon.dist を参照。
+      - name: Run PHPStan
+        run: composer run phpstan -- --no-progress
+
   phpunit:
     name: "PHPUnit (PHP ${{ matrix.php }})"
     runs-on: ubuntu-latest

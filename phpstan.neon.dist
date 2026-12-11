@@ -1,0 +1,13 @@
+includes:
+	- vendor/szepeviktor/phpstan-wordpress/extension.neon
+
+parameters:
+	level: 8
+	# 最低対応バージョン(7.4)の関数シグネチャで解析する。
+	phpVersion: 70400
+	paths:
+		- next-block-transporter.php
+		- uninstall.php
+		- includes
+	bootstrapFiles:
+		- tests/phpstan/bootstrap.php

@@ -95,8 +95,20 @@ class NBT_Export {
 			'media'          => $manifest_media,
 		);
 
-		$zip->addFromString( 'manifest.json', wp_json_encode( $manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) );
-		$zip->close();
+		// JSON化に失敗した(不正なUTF-8を含む等)まま書き込むと manifest が空の壊れたパッケージを
+		// 「成功」として返してしまうため、ここでエラーにする。
+		$manifest_json = wp_json_encode( $manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
+		if ( false === $manifest_json ) {
+			$zip->close();
+			wp_delete_file( $zip_path );
+			return new WP_Error( 'nbt_manifest_encode_failed', __( 'パッケージ情報(manifest.json)の作成に失敗しました。', 'next-block-transporter' ) );
+		}
+
+		$zip->addFromString( 'manifest.json', $manifest_json );
+		if ( ! $zip->close() ) {
+			wp_delete_file( $zip_path );
+			return new WP_Error( 'nbt_zip_failed', __( 'ZIPファイルの作成に失敗しました。', 'next-block-transporter' ) );
+		}
 
 		return array(
 			'zip_path' => $zip_path,
@@ -130,9 +142,9 @@ class NBT_Export {
 	/**
 	 * ブロック配列を再帰的にたどってメディア参照を収集する
 	 *
-	 * @param array $blocks parse_blocks() で得たブロック配列。
-	 * @param array $images 収集結果(参照渡しで追記)。
-	 * @param array $seen   url => インデックス の重複排除マップ(参照渡し)。
+	 * @param array<int|string, array<string, mixed>>               $blocks parse_blocks() で得たブロック配列。
+	 * @param array<int, array{url:string, attachment_id:int|null}> $images 収集結果(参照渡しで追記)。
+	 * @param array<string, int>                                    $seen url => インデックス の重複排除マップ(参照渡し)。
 	 * @return void
 	 */
 	private function collect_images_from_blocks( $blocks, &$images, &$seen ) {
@@ -161,10 +173,10 @@ class NBT_Export {
 	 * リンク先を指すブロック(button 等)で意味が異なるため、メディア本体を
 	 * 持つコアブロックに限定して読み取り、誤検出を防ぐ。
 	 *
-	 * @param string $block_name ブロック名(例: core/cover)。
-	 * @param array  $attrs      ブロック属性。
-	 * @param array  $images     収集結果(参照渡し)。
-	 * @param array  $seen       重複排除マップ(参照渡し)。
+	 * @param string                                                $block_name ブロック名(例: core/cover)。
+	 * @param array<string, mixed>                                  $attrs ブロック属性。
+	 * @param array<int, array{url:string, attachment_id:int|null}> $images 収集結果(参照渡し)。
+	 * @param array<string, int>                                    $seen 重複排除マップ(参照渡し)。
 	 * @return void
 	 */
 	private function collect_images_from_attrs( $block_name, $attrs, &$images, &$seen ) {
@@ -191,9 +203,9 @@ class NBT_Export {
 	/**
 	 * HTML断片から `<img>` と `background-image:url(...)` のメディアURLを収集する
 	 *
-	 * @param string $html   走査対象のHTML。
-	 * @param array  $images 収集結果(参照渡し)。
-	 * @param array  $seen   重複排除マップ(参照渡し)。
+	 * @param string                                                $html   走査対象のHTML。
+	 * @param array<int, array{url:string, attachment_id:int|null}> $images 収集結果(参照渡し)。
+	 * @param array<string, int>                                    $seen 重複排除マップ(参照渡し)。
 	 * @return void
 	 */
 	private function collect_images_from_html( $html, &$images, &$seen ) {
@@ -225,10 +237,10 @@ class NBT_Export {
 	 * 添付IDが未指定の場合はURLから解決を試みる。既出URLの場合は追加せず、
 	 * 後から添付IDが判明したときだけ既存エントリを補完する。
 	 *
-	 * @param string   $url           メディアURL。
-	 * @param int|null $attachment_id 判明している添付ファイルID(なければnull)。
-	 * @param array    $images        収集結果(参照渡し)。
-	 * @param array    $seen          url => インデックス の重複排除マップ(参照渡し)。
+	 * @param string                                                $url           メディアURL。
+	 * @param int|null                                              $attachment_id 判明している添付ファイルID(なければnull)。
+	 * @param array<int, array{url:string, attachment_id:int|null}> $images 収集結果(参照渡し)。
+	 * @param array<string, int>                                    $seen url => インデックス の重複排除マップ(参照渡し)。
 	 * @return void
 	 */
 	private function add_image( $url, $attachment_id, &$images, &$seen ) {
@@ -245,7 +257,7 @@ class NBT_Export {
 		if ( isset( $seen[ $url ] ) ) {
 			// 既出URL。背景画像→imgタグ等でIDが後から判明した場合のみ補完する。
 			$index = $seen[ $url ];
-			if ( $attachment_id && empty( $images[ $index ]['attachment_id'] ) ) {
+			if ( $attachment_id && isset( $images[ $index ] ) && empty( $images[ $index ]['attachment_id'] ) ) {
 				$images[ $index ]['attachment_id'] = $attachment_id;
 			}
 			return;
@@ -319,12 +331,17 @@ class NBT_Export {
 	 */
 	private function detect_size_slug( $url, $attachment_id ) {
 		$url_basename = wp_basename( (string) wp_parse_url( $url, PHP_URL_PATH ) );
-		$meta         = wp_get_attachment_metadata( $attachment_id );
+		/**
+		 * 添付メタデータはDB上の値で、他プラグイン等により想定外の形になっている可能性があるため緩い型で扱い、実行時に検証する。
+		 *
+		 * @var array<string, mixed>|false $meta
+		 */
+		$meta = wp_get_attachment_metadata( $attachment_id );
 
-		if ( ! empty( $meta['sizes'] ) && is_array( $meta['sizes'] ) ) {
+		if ( is_array( $meta ) && ! empty( $meta['sizes'] ) && is_array( $meta['sizes'] ) ) {
 			foreach ( $meta['sizes'] as $slug => $size_info ) {
-				if ( isset( $size_info['file'] ) && $size_info['file'] === $url_basename ) {
-					return $slug;
+				if ( is_array( $size_info ) && isset( $size_info['file'] ) && $size_info['file'] === $url_basename ) {
+					return (string) $slug;
 				}
 			}
 		}

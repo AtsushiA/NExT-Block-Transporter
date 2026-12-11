@@ -16,6 +16,8 @@ class NBT_Rest_Controller {
 
 	/**
 	 * REST APIルートを登録する
+	 *
+	 * @return void
 	 */
 	public function register_routes() {
 		register_rest_route(
@@ -218,7 +220,7 @@ class NBT_Rest_Controller {
 	 * WP_Errorのエラーコードに応じたHTTPステータスコードを返す
 	 *
 	 * @param WP_Error $error 判定対象のエラー。
-	 * @return int HTTPステータスコード
+	 * @return int<100, 599> HTTPステータスコード
 	 */
 	private function error_status( WP_Error $error ) {
 		$not_found_codes   = array( 'nbt_session_not_found' );
