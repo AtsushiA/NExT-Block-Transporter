@@ -669,6 +669,9 @@ class NBT_Import {
 	 * 可能性があるため、IDに加えてファイル名も一致した場合に限り同一メディアとみなす。
 	 * ファイル名はエクスポート側と同じく、-scaled 等の縮小前のオリジナル画像
 	 * (`wp_get_original_image_path()`、画像以外は `get_attached_file()`)で比較する。
+	 * manifest は外部入力のため、インポートを実行しているユーザーが閲覧できない添付ファイル
+	 * (非公開投稿に添付された他人のメディア等)は採用しない。採用すると、IDとファイル名を
+	 * 推測するだけで閲覧権限の無いメディアのURLがインポート結果に現れてしまうため。
 	 *
 	 * @param array<string, mixed> $media_item manifest.json の media[] 要素1件分。
 	 * @return int 採用できる既存の添付ファイルID。該当なしの場合は0
@@ -684,6 +687,10 @@ class NBT_Import {
 		$attachment_id = (int) $media_item['attachment_id'];
 		$post          = get_post( $attachment_id );
 		if ( ! $post || 'attachment' !== $post->post_type ) {
+			return 0;
+		}
+
+		if ( ! current_user_can( 'read_post', $attachment_id ) ) {
 			return 0;
 		}
 
