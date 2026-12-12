@@ -525,6 +525,66 @@ class NBT_Import_Test extends WP_UnitTestCase {
 	}
 
 	/**
+	 * インポートを実行するユーザーが閲覧できない既存メディアは、IDとファイル名が一致しても
+	 * 採用せず新規登録することを確認する(他人の非公開メディアのURLを取得できないこと)
+	 *
+	 * @return void
+	 */
+	public function test_import_does_not_reuse_attachment_the_user_cannot_read() {
+		$admin_id   = self::factory()->user->create( array( 'role' => 'administrator' ) );
+		$private_id = self::factory()->post->create(
+			array(
+				'post_status' => 'private',
+				'post_author' => $admin_id,
+			)
+		);
+
+		$existing_id                    = self::factory()->attachment->create_upload_object( DIR_TESTDATA . '/images/canola.jpg', $private_id );
+		$this->created_attachment_ids[] = $existing_id;
+		$existing_path                  = wp_get_original_image_path( $existing_id );
+		$this->assertIsString( $existing_path, '前提: 既存メディアのファイルパスを取得できること' );
+
+		$url     = wp_get_attachment_url( $existing_id );
+		$markup  = '<!-- wp:image {"id":' . $existing_id . ',"sizeSlug":"full"} --><figure class="wp-block-image size-full"><img src="' . esc_url( $url ) . '" class="wp-image-' . $existing_id . '"/></figure><!-- /wp:image -->';
+		$media   = array(
+			array(
+				'index'             => 0,
+				'original_url'      => $url,
+				'original_filename' => wp_basename( $existing_path ),
+				'archive_path'      => 'media/media-0.jpg',
+				'attachment_id'     => $existing_id,
+				'size_slug'         => 'full',
+				'resolved'          => true,
+			),
+		);
+		$fixture = DIR_TESTDATA . '/images/canola.jpg';
+
+		// 非公開投稿を読めない投稿者ユーザーでは、既存メディアを採用しない。
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'author' ) ) );
+		$this->assertFalse( current_user_can( 'read_post', $existing_id ), '前提: 投稿者は他人の非公開投稿に添付されたメディアを閲覧できないこと' );
+
+		$count_before = $this->count_attachments();
+		$import       = $this->run_import( $this->build_custom_package( $markup, $media, array( 'media/media-0.jpg' => $fixture ) ) );
+		$item         = $import['items'][0];
+
+		$this->assertSame( $count_before + 1, $this->count_attachments(), '閲覧権限が無い場合 => 添付ファイルが1件増えること' );
+		$this->assertNotSame( $existing_id, $item['new_attachment_id'], '閲覧権限が無い場合 => 既存IDが採用されないこと' );
+		$this->assertFalse( $item['reused'], '閲覧権限が無い場合 => reusedがfalseになること' );
+		$this->assertStringNotContainsString( $url, $import['finish']['block_markup'], '閲覧権限が無い場合 => 既存メディアのURLが結果に含まれないこと' );
+
+		// 閲覧できる管理者ユーザーでは、従来どおり既存メディアを採用する。
+		wp_set_current_user( $admin_id );
+
+		$count_before = $this->count_attachments();
+		$import       = $this->run_import( $this->build_custom_package( $markup, $media, array( 'media/media-0.jpg' => $fixture ) ) );
+		$item         = $import['items'][0];
+
+		$this->assertSame( $count_before, $this->count_attachments(), '閲覧権限がある場合 => 新しい添付ファイルが登録されないこと' );
+		$this->assertSame( $existing_id, $item['new_attachment_id'], '閲覧権限がある場合 => 既存の添付ファイルIDが採用されること' );
+		$this->assertTrue( $item['reused'], '閲覧権限がある場合 => reusedがtrueになること' );
+	}
+
+	/**
 	 * メディアライブラリへの登録(wp_insert_attachment)に失敗した場合、エラーとして検知し、
 	 * uploadsへコピー済みのファイルを残さないことを確認する
 	 *

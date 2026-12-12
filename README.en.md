@@ -97,6 +97,10 @@ CI instead points `WP_TESTS_ABSPATH` at a separately downloaded WordPress core (
 
 ## Changelog
 
+### 0.4.3
+
+- [ Security fix ] When reusing existing media on import, skip attachments the importing user cannot read (such as media attached to another user's private post)
+
 ### 0.4.2
 
 - [ Bug fix ] Fix import not reporting an error when registering media in the library (`wp_insert_attachment`) fails, which continued with an invalid ID of 0 and left the copied file behind
