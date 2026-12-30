@@ -101,6 +101,10 @@ CI instead points `WP_TESTS_ABSPATH` at a separately downloaded WordPress core (
 
 ## Changelog
 
+### 0.4.5
+
+- [ Other ] Add a warning to the README to import only packages you trust
+
 ### 0.4.4
 
 - [ Security fix ] On export, fix a bypass of the read permission check where resized copies, pre-scaled originals, or pre-edit versions of an attachment the user cannot read (such as media attached to another user's private post) could be packaged by referencing their URL without an attachment ID
