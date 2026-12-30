@@ -316,6 +316,13 @@ class NBT_Export {
 			return false;
 		}
 
+		// URLフォールバックで解決したファイルが添付ファイルの縮小版・スケール前オリジナル等だった場合、
+		// attachment_url_to_postid() では添付IDが解決できず上の read_post 判定を素通りしてしまう。
+		// ファイルの持ち主の添付ファイルを特定し、閲覧権限が無ければ持ち出させない。
+		if ( ! $this->current_user_can_read_owning_attachments( $local_path ) ) {
+			return false;
+		}
+
 		return array(
 			'path'      => $local_path,
 			'size_slug' => 'full',
@@ -394,5 +401,117 @@ class NBT_Export {
 		}
 
 		return $safe_path;
+	}
+
+	/**
+	 * Uploads配下のファイルを持つ添付ファイルすべてに、現在のユーザーの閲覧権限があるかを判定する
+	 *
+	 * 添付ファイルの縮小版(`photo-300x200.jpg`)・スケール前オリジナル(`photo.jpg` に対する
+	 * `photo-scaled.jpg`)・画像編集前のバックアップ(`photo-e{timestamp}.jpg` に対する `photo.jpg`)は
+	 * `_wp_attached_file` と一致しないため、attachment_url_to_postid() では持ち主を特定できない。
+	 * そこでファイル名からサイズ・編集サフィックスを取り除いた共通の語幹で候補の添付ファイルを絞り込み、
+	 * 各候補のメタデータに当該ファイルが含まれる場合に限り持ち主とみなして閲覧権限を確認する。
+	 *
+	 * @param string $path uploads配下に収まることを検証済みのファイルの絶対パス。
+	 * @return bool どの添付ファイルにも属さない、または属する添付ファイルすべてを閲覧できる場合 true
+	 */
+	private function current_user_can_read_owning_attachments( $path ) {
+		global $wpdb;
+
+		$upload_dir = wp_upload_dir();
+		$real_base  = realpath( $upload_dir['basedir'] );
+		if ( ! $real_base ) {
+			return false;
+		}
+		$base = trailingslashit( wp_normalize_path( $real_base ) );
+		$path = wp_normalize_path( $path );
+		if ( 0 !== strpos( $path, $base ) ) {
+			return false;
+		}
+
+		$relative = substr( $path, strlen( $base ) );
+		$basename = wp_basename( $relative );
+		$dir      = dirname( $relative );
+		$dir      = '.' === $dir ? '' : trailingslashit( $dir );
+
+		// 縮小版の `-{幅}x{高さ}` と、画像編集で付く `-e{13桁}` を取り除いた語幹を求める。
+		$stem = (string) pathinfo( $basename, PATHINFO_FILENAME );
+		$stem = (string) preg_replace( '/-\d+x\d+$/', '', $stem );
+		$stem = (string) preg_replace( '/-e\d{13}$/', '', $stem );
+		if ( '' === $stem ) {
+			return false;
+		}
+
+		// 語幹が同じ添付ファイル(`photo.jpg` / `photo-scaled.jpg` / `photo-e….jpg` 等)を候補として取得する。
+		$prefix = $wpdb->esc_like( $dir . $stem );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- attachment_url_to_postid() と同様、添付ファイルのパスで持ち主を逆引きするため。
+		$candidate_ids = $wpdb->get_col(
+			$wpdb->prepare(
+				"SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = '_wp_attached_file' AND ( meta_value LIKE %s OR meta_value LIKE %s )",
+				$prefix . '.%',
+				$prefix . '-%'
+			)
+		);
+
+		foreach ( $candidate_ids as $candidate_id ) {
+			$attachment_id = (int) $candidate_id;
+			if ( ! in_array( $basename, $this->get_attachment_file_basenames( $attachment_id ), true ) ) {
+				// 語幹が偶然一致しただけの無関係な添付ファイル(`photo-2.jpg` 等)は対象外。
+				continue;
+			}
+			if ( ! current_user_can( 'read_post', $attachment_id ) ) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * 添付ファイルに属する全ファイル(本体・オリジナル・各サイズ・編集前バックアップ)のファイル名を返す
+	 *
+	 * @param int $attachment_id 添付ファイルID。
+	 * @return string[] ファイル名(ディレクトリを含まない)の一覧
+	 */
+	private function get_attachment_file_basenames( $attachment_id ) {
+		$basenames = array();
+
+		$attached_file = get_post_meta( $attachment_id, '_wp_attached_file', true );
+		if ( is_string( $attached_file ) && '' !== $attached_file ) {
+			$basenames[] = wp_basename( $attached_file );
+		}
+
+		/**
+		 * 添付メタデータはDB上の値で、他プラグイン等により想定外の形になっている可能性があるため緩い型で扱い、実行時に検証する。
+		 *
+		 * @var array<string, mixed>|false $meta
+		 */
+		$meta = wp_get_attachment_metadata( $attachment_id );
+		if ( is_array( $meta ) ) {
+			foreach ( array( 'file', 'original_image' ) as $key ) {
+				if ( ! empty( $meta[ $key ] ) && is_string( $meta[ $key ] ) ) {
+					$basenames[] = wp_basename( $meta[ $key ] );
+				}
+			}
+			if ( ! empty( $meta['sizes'] ) && is_array( $meta['sizes'] ) ) {
+				foreach ( $meta['sizes'] as $size_info ) {
+					if ( is_array( $size_info ) && ! empty( $size_info['file'] ) && is_string( $size_info['file'] ) ) {
+						$basenames[] = wp_basename( $size_info['file'] );
+					}
+				}
+			}
+		}
+
+		// 画像編集前のファイル(本体・各サイズ)は _wp_attachment_backup_sizes に残る。
+		$backup_sizes = get_post_meta( $attachment_id, '_wp_attachment_backup_sizes', true );
+		if ( is_array( $backup_sizes ) ) {
+			foreach ( $backup_sizes as $backup ) {
+				if ( is_array( $backup ) && ! empty( $backup['file'] ) && is_string( $backup['file'] ) ) {
+					$basenames[] = wp_basename( $backup['file'] );
+				}
+			}
+		}
+
+		return array_values( array_unique( $basenames ) );
 	}
 }
