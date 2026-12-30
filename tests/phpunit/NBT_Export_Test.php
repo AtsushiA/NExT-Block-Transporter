@@ -203,4 +203,53 @@ class NBT_Export_Test extends WP_UnitTestCase {
 		$allowed = $this->export_image( $url, $attachment );
 		$this->assertTrue( $allowed['media'][0]['resolved'], '閲覧権限のある所有者の場合 => 持ち出せること' );
 	}
+
+	/**
+	 * 閲覧権限の無い添付ファイルの縮小版URLを、添付IDを付けずに指定しても持ち出せないことを確認する
+	 *
+	 * (縮小版URLは attachment_url_to_postid() で添付IDに解決できず、URLフォールバック経由で
+	 * read_post 判定を迂回できてしまう問題の回帰テスト)
+	 *
+	 * @return void
+	 */
+	public function test_export_respects_read_permission_for_sized_url_without_id() {
+		$owner        = self::factory()->user->create( array( 'role' => 'editor' ) );
+		$private_post = self::factory()->post->create(
+			array(
+				'post_status' => 'private',
+				'post_author' => $owner,
+			)
+		);
+		$attachment   = self::factory()->attachment->create_upload_object( DIR_TESTDATA . '/images/canola.jpg', $private_post );
+
+		$this->created_attachment_ids[] = $attachment;
+
+		$meta = wp_get_attachment_metadata( $attachment );
+		$this->assertIsArray( $meta, '前提: 添付メタデータがあること' );
+		$this->assertNotEmpty( $meta['sizes']['thumbnail']['file'], '前提: 縮小版が生成されていること' );
+
+		$full_url  = wp_get_attachment_url( $attachment );
+		$sized_url = trailingslashit( dirname( $full_url ) ) . $meta['sizes']['thumbnail']['file'];
+		$this->assertSame( 0, attachment_url_to_postid( $sized_url ), '前提: 縮小版URLは添付IDに解決されないこと' );
+
+		// 同じフォルダにある、語幹だけが共通するメディアライブラリ外の画像(持ち主の添付ファイルが無い)。
+		$upload_dir    = wp_upload_dir();
+		$attached_file = (string) get_post_meta( $attachment, '_wp_attached_file', true );
+		$unrelated_rel = trailingslashit( dirname( $attached_file ) ) . pathinfo( $attached_file, PATHINFO_FILENAME ) . '-unrelated.jpg';
+		$unrelated_url = $this->put_upload_file( $unrelated_rel, (string) file_get_contents( DIR_TESTDATA . '/images/canola.jpg' ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+		$this->assertStringStartsWith( $upload_dir['baseurl'], $unrelated_url, '前提: uploads配下のURLであること' );
+
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'contributor' ) ) );
+
+		$denied = $this->export_image( $sized_url );
+		$this->assertFalse( $denied['media'][0]['resolved'], '閲覧権限の無い投稿者が縮小版URLを指定した場合 => 持ち出せないこと' );
+		$this->assertCount( 0, preg_grep( '#^media/#', $denied['entries'] ), '閲覧権限の無い投稿者が縮小版URLを指定した場合 => ZIPに実体が入らないこと' );
+
+		$unrelated = $this->export_image( $unrelated_url );
+		$this->assertTrue( $unrelated['media'][0]['resolved'], '語幹だけが共通する無関係な画像の場合 => 従来どおり持ち出せること' );
+
+		wp_set_current_user( $owner );
+		$allowed = $this->export_image( $sized_url );
+		$this->assertTrue( $allowed['media'][0]['resolved'], '閲覧権限のある所有者が縮小版URLを指定した場合 => 持ち出せること' );
+	}
 }
