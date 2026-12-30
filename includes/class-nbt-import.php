@@ -737,6 +737,12 @@ class NBT_Import {
 			return new WP_Error( 'nbt_disallowed_filetype', __( 'このファイル形式はアップロードが許可されていません。', 'next-block-transporter' ) );
 		}
 
+		// マルチサイトでは、通常のアップロードと同じくサイトの容量上限・1ファイルあたりの上限を守らせる。
+		$quota_error = $this->check_multisite_upload_limits( $file_path );
+		if ( is_wp_error( $quota_error ) ) {
+			return $quota_error;
+		}
+
 		$upload_dir   = wp_upload_dir();
 		$new_filename = wp_unique_filename( $upload_dir['path'], $desired_filename );
 		$new_path     = trailingslashit( $upload_dir['path'] ) . $new_filename;
@@ -773,5 +779,34 @@ class NBT_Import {
 			'id'  => $attachment_id,
 			'url' => $attachment_url,
 		);
+	}
+
+	/**
+	 * マルチサイトのアップロード容量制限(サイト容量・1ファイル上限)を確認する
+	 *
+	 * 本クラスは wp_handle_upload() / wp_handle_sideload() を経由せずにファイルを uploads へ
+	 * 複製するため、コアが wp_handle_upload_prefilter で行う check_upload_size() が適用されない。
+	 * そのままではネットワーク管理者が設定した容量上限をインポートで迂回できてしまうため、
+	 * check_upload_size() と同じ判定をここで行う(同関数は失敗時に wp_die() するため直接は呼ばない)。
+	 *
+	 * @param string $file_path 登録しようとしているファイルの絶対パス。
+	 * @return true|WP_Error 制限内なら true、超過する場合は WP_Error
+	 */
+	private function check_multisite_upload_limits( $file_path ) {
+		if ( ! is_multisite() || get_site_option( 'upload_space_check_disabled' ) ) {
+			return true;
+		}
+
+		$file_size = (int) filesize( $file_path );
+
+		if ( upload_is_user_over_quota( false ) || get_upload_space_available() < $file_size ) {
+			return new WP_Error( 'nbt_upload_quota_exceeded', __( 'サイトのアップロード容量の上限を超えるため、メディアを登録できません。', 'next-block-transporter' ) );
+		}
+
+		if ( $file_size > KB_IN_BYTES * (int) get_site_option( 'fileupload_maxk', 1500 ) ) {
+			return new WP_Error( 'nbt_upload_file_too_large', __( 'ファイルサイズがサイトのアップロード上限を超えています。', 'next-block-transporter' ) );
+		}
+
+		return true;
 	}
 }
