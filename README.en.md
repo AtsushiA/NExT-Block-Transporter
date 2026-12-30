@@ -45,6 +45,10 @@ On the receiving site, simply uploading that package file automatically performs
 2. Select the package file (`.zip` / `.nxbt`) in the "Import" panel
 3. The images are re-registered to the media library, and the blocks are inserted into the post being edited
 
+> [!WARNING]
+> Only import packages you exported yourself or received from someone you trust.
+> A package can contain arbitrary HTML, including scripts. When a user with the `unfiltered_html` capability (administrators and editors on a single site, super admins on multisite) imports a package and saves the post, that content is saved as is, without filtering.
+
 ## Specification
 
 For details on the package format, REST API, and internal processing, see [SPEC.en.md](SPEC.en.md).
