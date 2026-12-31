@@ -101,6 +101,11 @@ CI instead points `WP_TESTS_ABSPATH` at a separately downloaded WordPress core (
 
 ## Changelog
 
+### 0.4.6
+
+- [ Security fix ] On multisite, fix a bypass of the site upload space quota and per-file upload limit during import
+- [ Other ] Update development dependencies (php_codesniffer / wpcs / phpcsutils) to versions that fix known vulnerabilities
+
 ### 0.4.5
 
 - [ Other ] Add a warning to the README to import only packages you trust
